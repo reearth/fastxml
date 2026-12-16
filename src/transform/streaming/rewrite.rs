@@ -222,7 +222,7 @@ fn rewrite<R: BufRead, O: Output>(
     handlers: &mut [RewriteHandler<'_>],
     namespaces: &HashMap<String, String>,
 ) -> TransformResult<usize> {
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
 
     let mut tracker = PathTracker::for_xpaths(namespaces, handlers.iter().map(|h| h.xpath));
     let mut open: Option<OpenMatch> = None;
@@ -242,7 +242,7 @@ fn rewrite<R: BufRead, O: Output>(
     loop {
         let before_pos = reader.buffer_position() as usize;
 
-        match reader.read_event_into(&mut buf) {
+        match crate::parser::text::read_event_into(&mut reader, &mut buf) {
             Ok(Event::Start(e)) => {
                 tracker.push_element(extract_element_info(&e, before_pos)?);
 
@@ -308,8 +308,7 @@ fn rewrite<R: BufRead, O: Output>(
 
             Ok(Event::Text(e)) => {
                 if let Some(m) = &mut open {
-                    let text = e
-                        .unescape()
+                    let text = crate::parser::text::unescape(&e)
                         .map_err(|err| TransformError::XmlParse(err.to_string()))?;
                     m.builder.text(&text);
                 } else {
@@ -319,7 +318,7 @@ fn rewrite<R: BufRead, O: Output>(
 
             Ok(Event::CData(e)) => {
                 if let Some(m) = &mut open {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     m.builder.cdata(text);
                 } else {
                     output.unmatched(Event::CData(e))?;
@@ -328,7 +327,7 @@ fn rewrite<R: BufRead, O: Output>(
 
             Ok(Event::Comment(e)) => {
                 if let Some(m) = &mut open {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     m.builder.comment(text);
                 } else {
                     output.unmatched(Event::Comment(e))?;

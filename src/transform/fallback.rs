@@ -95,7 +95,7 @@ where
     F: FnMut(&mut EditableNode, &TransformContext),
 {
     let mut reader = Reader::from_str(input);
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
 
     // Track current position in document node IDs
     // This is approximate - we match by structure
@@ -115,7 +115,7 @@ where
     loop {
         let before_pos = reader.buffer_position() as usize;
 
-        match reader.read_event_into(&mut buf) {
+        match crate::parser::text::read_event_into(&mut reader, &mut buf) {
             Ok(Event::Start(e)) => {
                 tracker.push_element(extract_element_info(&e, before_pos)?);
 
@@ -218,8 +218,7 @@ where
 
             Ok(Event::Text(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = e
-                        .unescape()
+                    let text = crate::parser::text::unescape(&e)
                         .map_err(|err| TransformError::XmlParse(err.to_string()))?;
                     builder.text(&text);
                 }
@@ -227,14 +226,14 @@ where
 
             Ok(Event::CData(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     builder.cdata(text);
                 }
             }
 
             Ok(Event::Comment(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     builder.comment(text);
                 }
             }
@@ -282,8 +281,7 @@ fn add_event_to_builder(
     match event {
         Event::Start(e) => {
             let name_bytes = e.name();
-            let full_name =
-                std::str::from_utf8(name_bytes.as_ref()).map_err(TransformError::Utf8)?;
+            let full_name = name_bytes.into_inner();
 
             let (prefix, name) = match full_name.split_once(':') {
                 Some((p, n)) => (Some(p), n),
@@ -294,9 +292,8 @@ fn add_event_to_builder(
             let mut ns_decls = Vec::new();
 
             for attr in e.attributes().filter_map(|a| a.ok()) {
-                let key = std::str::from_utf8(attr.key.as_ref()).map_err(TransformError::Utf8)?;
-                let value = attr
-                    .unescape_value()
+                let key = attr.key.into_inner();
+                let value = crate::parser::text::unescape(&attr.value)
                     .map_err(|err| TransformError::XmlParse(err.to_string()))?;
 
                 if let Some(ns_prefix) = key.strip_prefix("xmlns:") {
@@ -412,7 +409,7 @@ fn iterate_with_matches(
     limit: Option<usize>,
 ) -> TransformResult<usize> {
     let mut reader = Reader::from_str(input);
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
 
     let mut node_stack: Vec<usize> = vec![0];
     let mut current_child_index: Vec<usize> = vec![0];
@@ -427,7 +424,7 @@ fn iterate_with_matches(
     loop {
         let before_pos = reader.buffer_position() as usize;
 
-        match reader.read_event_into(&mut buf) {
+        match crate::parser::text::read_event_into(&mut reader, &mut buf) {
             Ok(Event::Start(e)) => {
                 tracker.push_element(extract_element_info(&e, before_pos)?);
 
@@ -508,8 +505,7 @@ fn iterate_with_matches(
 
             Ok(Event::Text(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = e
-                        .unescape()
+                    let text = crate::parser::text::unescape(&e)
                         .map_err(|err| TransformError::XmlParse(err.to_string()))?;
                     builder.text(&text);
                 }
@@ -517,14 +513,14 @@ fn iterate_with_matches(
 
             Ok(Event::CData(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     builder.cdata(text);
                 }
             }
 
             Ok(Event::Comment(e)) => {
                 if let Some((_, ref mut builder)) = in_matched_subtree {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     builder.comment(text);
                 }
             }

@@ -322,7 +322,6 @@ impl<S> StreamingParser<S> {
             checker: crate::parser::checks::WellformedChecker::new(),
             expander,
             on_event: &mut on_event,
-            utf8: reader.utf8(),
         };
 
         loop {
@@ -331,25 +330,16 @@ impl<S> StreamingParser<S> {
             // elements an entity reference in text expands to.
             let (line, column) = match &event_result {
                 Ok(Event::Start(_) | Event::Empty(_)) => reader.line_column(),
-                Ok(Event::Text(t)) if memchr::memchr(b'&', t).is_some() => reader.line_column(),
+                Ok(Event::Text(t)) if t.contains('&') => reader.text_line_column(),
                 _ => (0, 0),
             };
 
             match event_result {
                 Ok(Event::Decl(ref e)) => {
-                    sink.checker.decl(std::str::from_utf8(e.as_ref())?)?;
-                    let version = e
-                        .version()
-                        .ok()
-                        .map(|v| String::from_utf8_lossy(v.as_ref()).into_owned());
-                    let encoding = e
-                        .encoding()
-                        .and_then(|r| r.ok())
-                        .map(|v| String::from_utf8_lossy(v.as_ref()).into_owned());
-                    let standalone = e
-                        .standalone()
-                        .and_then(|r| r.ok())
-                        .map(|v| v.as_ref() == b"yes");
+                    sink.checker.decl(e)?;
+                    let version = e.version().ok().map(|v| v.into_owned());
+                    let encoding = e.encoding().and_then(|r| r.ok()).map(|v| v.into_owned());
+                    let standalone = e.standalone().and_then(|r| r.ok()).map(|v| v == "yes");
                     (sink.on_event)(&RawEvent::Declaration {
                         version,
                         encoding,
@@ -358,10 +348,8 @@ impl<S> StreamingParser<S> {
                 }
                 Ok(Event::DocType(ref e)) => {
                     // Collect internal-subset general entity declarations
-                    if let Ok(text) = std::str::from_utf8(e.as_ref()) {
-                        sink.checker.doctype(text)?;
-                        sink.expander.declare_from(&mut sink.checker);
-                    }
+                    sink.checker.doctype(e)?;
+                    sink.expander.declare_from(&mut sink.checker);
                 }
                 Ok(Event::Eof) => {
                     sink.checker.eof()?;
@@ -370,11 +358,10 @@ impl<S> StreamingParser<S> {
                 }
                 Ok(ref e) => sink.event(e, line, column)?,
                 Err(e) => {
-                    return Err(crate::parser::error::ParseError::AtPosition {
-                        position: reader.consumed(),
-                        message: e.to_string(),
-                    }
-                    .into());
+                    return Err(crate::parser::error::ParseError::from_reader(
+                        e,
+                        reader.consumed(),
+                    ));
                 }
             }
             buffer.clear();
@@ -458,14 +445,13 @@ impl<S> StreamingParser<S> {
 /// Per-parse state of the streaming loop: well-formedness and entity
 /// bookkeeping plus the event callback, shared by the main loop and the
 /// content fragments of entities that contain markup.
-struct StreamSink<'s, 'i, F> {
+struct StreamSink<'s, F> {
     checker: crate::parser::checks::WellformedChecker,
     expander: &'s mut EntityExpander,
     on_event: &'s mut F,
-    utf8: crate::parser::source::Utf8<'i>,
 }
 
-impl<F> StreamSink<'_, '_, F>
+impl<F> StreamSink<'_, F>
 where
     F: FnMut(&RawEvent<'_>) -> Result<()>,
 {
@@ -474,7 +460,7 @@ where
     fn event(&mut self, event: &Event<'_>, line: usize, column: usize) -> Result<()> {
         match event {
             Event::Start(e) | Event::Empty(e) => {
-                let tag = StartTag::decode(e, self.utf8)?;
+                let tag = StartTag::decode(e)?;
                 self.checker.start(&tag)?;
                 let (name, prefix, attributes, namespace_decls) =
                     split_start_event(&tag, self.expander)?;
@@ -494,42 +480,27 @@ where
             }
             Event::End(e) => {
                 let qname = e.name();
-                let full_name = self.utf8.str(qname.as_ref())?;
+                let full_name = qname.into_inner();
                 self.checker.end(full_name)?;
                 let (prefix, name) = crate::namespace::split_qname(full_name);
                 (self.on_event)(&RawEvent::EndElement { name, prefix })?;
             }
-            Event::Text(e) => {
-                // Check the raw (pre-expansion) text: literal characters must
-                // satisfy the Char production, and each character reference
-                // must name a legal XML 1.0 character.
-                let raw = self.utf8.str(e.as_ref())?;
-                let raw = self.checker.text(raw)?;
-                self.expander.declare_from(&mut self.checker);
-                match self.expander.expand_text(raw)? {
-                    TextExpansion::Text(text) => self.text(&text)?,
-                    TextExpansion::Segments(segments) => {
-                        for segment in segments {
-                            match segment {
-                                Segment::Text(text) => self.text(&text)?,
-                                Segment::Markup(name) => self.fragment(&name, line, column)?,
-                            }
-                        }
-                    }
-                }
-            }
+            Event::Text(e) => self.raw_text(e, line, column)?,
+            // The readers join references into the text around them (see
+            // `parser::text`); a reference on its own is the text it reads.
+            Event::GeneralRef(r) => self.raw_text(&format!("&{};", &**r), line, column)?,
             Event::CData(e) => {
-                let text = self.utf8.str(e.as_ref())?;
+                let text: &str = e;
                 self.checker.cdata(text)?;
                 (self.on_event)(&RawEvent::CData(text))?;
             }
             Event::Comment(e) => {
-                let text = self.utf8.str(e.as_ref())?;
+                let text: &str = e;
                 self.checker.comment(text)?;
                 (self.on_event)(&RawEvent::Comment(text))?;
             }
             Event::PI(e) => {
-                let content = self.utf8.str(e.as_ref())?;
+                let content: &str = e;
                 self.checker.pi(content)?;
                 let mut parts = content.splitn(2, char::is_whitespace);
                 let target = parts.next().unwrap_or("");
@@ -549,6 +520,27 @@ where
         Ok(())
     }
 
+    /// Handles a run of text as written, references unexpanded.
+    fn raw_text(&mut self, raw: &str, line: usize, column: usize) -> Result<()> {
+        // Check the raw (pre-expansion) text: literal characters must
+        // satisfy the Char production, and each character reference
+        // must name a legal XML 1.0 character.
+        let raw = self.checker.text(raw)?;
+        self.expander.declare_from(&mut self.checker);
+        match self.expander.expand_text(raw)? {
+            TextExpansion::Text(text) => self.text(&text)?,
+            TextExpansion::Segments(segments) => {
+                for segment in segments {
+                    match segment {
+                        Segment::Text(text) => self.text(&text)?,
+                        Segment::Markup(name) => self.fragment(&name, line, column)?,
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn text(&mut self, text: &str) -> Result<()> {
         if !text.is_empty() {
             (self.on_event)(&RawEvent::Text(text))?;
@@ -563,7 +555,7 @@ where
         let depth = self.checker.depth();
         let mut reader = expand::fragment_reader(&replacement);
         loop {
-            match reader.read_event() {
+            match crate::parser::text::read_event(&mut reader) {
                 Ok(Event::Eof) => break,
                 Ok(ref e) => self.event(e, line, column)?,
                 Err(e) => return Err(expand::fragment_error(name, e).into()),

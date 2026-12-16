@@ -46,8 +46,8 @@ pub(crate) fn add_pi_to_builder(
     builder: &mut EditableNodeBuilder,
     e: &BytesPI,
 ) -> TransformResult<()> {
-    let target = std::str::from_utf8(e.target()).map_err(TransformError::Utf8)?;
-    let content = std::str::from_utf8(e.content()).map_err(TransformError::Utf8)?;
+    let target = e.target();
+    let content = e.content();
     // The content starts with the whitespace separating it from the target
     let content = content.trim_start();
     builder.processing_instruction(target, (!content.is_empty()).then_some(content));
@@ -96,7 +96,7 @@ pub(crate) fn extract_element_info(
     start_offset: usize,
 ) -> TransformResult<ElementInfo> {
     let name_bytes = e.name();
-    let full_name = std::str::from_utf8(name_bytes.as_ref()).map_err(TransformError::Utf8)?;
+    let full_name = name_bytes.into_inner();
 
     let (prefix, name) = match full_name.split_once(':') {
         Some((p, n)) => (Some(p.to_string()), n.to_string()),
@@ -105,9 +105,8 @@ pub(crate) fn extract_element_info(
 
     let mut attributes = HashMap::new();
     for attr in e.attributes().filter_map(|a| a.ok()) {
-        let key = std::str::from_utf8(attr.key.as_ref()).map_err(TransformError::Utf8)?;
-        let value = attr
-            .unescape_value()
+        let key = attr.key.into_inner();
+        let value = crate::parser::text::unescape(&attr.value)
             .map_err(|err| TransformError::XmlParse(err.to_string()))?;
         attributes.insert(key.to_string(), value.to_string());
     }
@@ -127,7 +126,7 @@ pub(crate) fn add_start_to_builder(
     namespaces: &HashMap<String, String>,
 ) -> TransformResult<()> {
     let name_bytes = e.name();
-    let full_name = std::str::from_utf8(name_bytes.as_ref()).map_err(TransformError::Utf8)?;
+    let full_name = name_bytes.into_inner();
 
     let (prefix, name) = match full_name.split_once(':') {
         Some((p, n)) => (Some(p), n),
@@ -141,9 +140,8 @@ pub(crate) fn add_start_to_builder(
     let mut ns_decls = Vec::new();
 
     for attr in e.attributes().filter_map(|a| a.ok()) {
-        let key = std::str::from_utf8(attr.key.as_ref()).map_err(TransformError::Utf8)?;
-        let value = attr
-            .unescape_value()
+        let key = attr.key.into_inner();
+        let value = crate::parser::text::unescape(&attr.value)
             .map_err(|err| TransformError::XmlParse(err.to_string()))?;
 
         if let Some(ns_prefix) = key.strip_prefix("xmlns:") {

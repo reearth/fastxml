@@ -21,7 +21,6 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::error::ParseError;
-use super::source::Utf8;
 use super::wellformed::{check_attr_value, check_chars, check_name, check_text};
 use crate::error::Result;
 
@@ -423,7 +422,7 @@ fn is_enc_name(e: &str) -> bool {
 /// attribute's name and raw, unexpanded value, in source order.
 ///
 /// The well-formedness check and the DOM or event builder both read it, so a
-/// tag's attributes are tokenized and checked as UTF-8 only once.
+/// tag's attributes are tokenized only once.
 pub(crate) struct StartTag<'a> {
     /// The element's qualified name as written.
     pub(crate) qname: &'a str,
@@ -432,21 +431,15 @@ pub(crate) struct StartTag<'a> {
 }
 
 impl<'a> StartTag<'a> {
-    /// Decodes `e`. Fails on a malformed or duplicate attribute and on bytes
-    /// that are not UTF-8.
-    pub(crate) fn decode(e: &'a BytesStart<'a>, utf8: Utf8<'_>) -> Result<Self> {
-        let qname = utf8.str(e.name().into_inner())?;
+    /// Decodes `e`. Fails on a malformed or duplicate attribute.
+    pub(crate) fn decode(e: &'a BytesStart<'a>) -> Result<Self> {
+        let qname = e.name().into_inner();
         let mut attrs = SmallVec::new();
         for attr_result in e.attributes() {
             let attr = attr_result.map_err(|e| ParseError::AttributeError {
                 message: e.to_string(),
             })?;
-            let key = utf8.str(attr.key.into_inner())?;
-            let value = match attr.value {
-                Cow::Borrowed(raw) => Cow::Borrowed(utf8.str(raw)?),
-                Cow::Owned(raw) => Cow::Owned(String::from_utf8(raw).map_err(|e| e.utf8_error())?),
-            };
-            attrs.push((key, value));
+            attrs.push((attr.key.into_inner(), attr.value));
         }
         Ok(Self { qname, attrs })
     }

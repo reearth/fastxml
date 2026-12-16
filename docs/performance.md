@@ -38,8 +38,9 @@ measured in October 2026:
 
 ## Where the time goes
 
-- **Parsing** sits on quick-xml. The input is checked as UTF-8 once, start
-  tags are decoded once, and namespace scopes are kept in an undo log.
+- **Parsing** sits on quick-xml, which checks the input as UTF-8 as it
+  reads it; fastxml does not check it again. Start tags are decoded once,
+  and namespace scopes are kept in an undo log.
 - **Validation** interns names into integer symbols, memoizes per-type
   lookups, and matches children with a compiled content-model automaton.
   Unconstrained numeric values and lists (`gml:posList`,

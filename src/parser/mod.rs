@@ -12,6 +12,7 @@ pub(crate) mod entities;
 pub(crate) mod eol;
 pub(crate) mod expand;
 pub(crate) mod source;
+pub(crate) mod text;
 pub(crate) mod wellformed;
 
 use std::io::BufRead;
@@ -184,7 +185,7 @@ pub(crate) fn parse_from_bufread<R: BufRead>(
 }
 
 fn configure_reader<R>(reader: &mut Reader<R>, options: &ParserOptions) {
-    reader.config_mut().trim_text(options.trim_text);
+    text::configure(reader);
     reader.config_mut().expand_empty_elements = options.expand_empty_elements;
     reader.config_mut().check_end_names = options.check_end_names;
     reader.config_mut().check_comments = options.check_comments;
@@ -202,43 +203,44 @@ fn parse_from_source<'i>(
         ns_stack: NamespaceStack::new(),
         expander: EntityExpander::new(),
         checker: checks::WellformedChecker::new(),
-        utf8: reader.utf8(),
     };
     let mut buf = Vec::with_capacity(options.buffer_size);
 
     loop {
-        let event = reader.next_event(&mut buf);
+        let event = match reader.next_event(&mut buf) {
+            // Trimmed as a whole text run; whitespace-only text is dropped.
+            Ok(Event::Text(t)) if options.trim_text => match text::trim(t) {
+                Some(t) => Ok(Event::Text(t)),
+                None => {
+                    buf.clear();
+                    continue;
+                }
+            },
+            event => event,
+        };
         // Only elements record a position: start tags, and the elements an
         // entity reference in text expands to.
         let (line, column) = match &event {
             Ok(Event::Start(_) | Event::Empty(_)) => reader.line_column(),
-            Ok(Event::Text(t)) if memchr::memchr(b'&', t).is_some() => reader.line_column(),
+            Ok(Event::Text(t)) if t.contains('&') => reader.text_line_column(),
             _ => (0, 0),
         };
         match event {
             Ok(Event::Decl(ref e)) => {
-                dom.checker.decl(std::str::from_utf8(e.as_ref())?)?;
+                dom.checker.decl(e)?;
             }
             Ok(Event::DocType(ref e)) => {
                 // Collect internal-subset general entity declarations so
                 // entity references in content/attributes resolve.
-                if let Ok(text) = std::str::from_utf8(e.as_ref()) {
-                    dom.checker.doctype(text)?;
-                    dom.expander.declare_from(&mut dom.checker);
-                }
+                dom.checker.doctype(e)?;
+                dom.expander.declare_from(&mut dom.checker);
             }
             Ok(Event::Eof) => {
                 dom.checker.eof()?;
                 break;
             }
             Ok(ref e) => dom.event(e, line, column)?,
-            Err(e) => {
-                return Err(crate::parser::error::ParseError::AtPosition {
-                    position: reader.error_position(),
-                    message: e.to_string(),
-                }
-                .into());
-            }
+            Err(e) => return Err(error::ParseError::from_reader(e, reader.error_position())),
         }
         buf.clear();
     }
@@ -249,30 +251,29 @@ fn parse_from_source<'i>(
 /// State of one DOM parse: the document under construction plus the
 /// namespace, entity and well-formedness bookkeeping shared by the main
 /// event loop and the content fragments of entities that contain markup.
-struct DomBuilder<'o, 'i> {
+struct DomBuilder<'o> {
     options: &'o ParserOptions,
     builder: DocumentBuilder,
     memory_used: usize,
     ns_stack: NamespaceStack,
     expander: EntityExpander,
     checker: checks::WellformedChecker,
-    utf8: source::Utf8<'i>,
 }
 
-impl DomBuilder<'_, '_> {
+impl DomBuilder<'_> {
     /// Handles one content event (anything but the XML declaration, the
     /// DOCTYPE and end of input). `line`/`column` locate new elements.
     fn event(&mut self, event: &Event<'_>, line: usize, column: usize) -> Result<()> {
         match event {
             Event::Start(e) => {
                 check_memory(self.options, &mut self.memory_used, e.len())?;
-                let tag = StartTag::decode(e, self.utf8)?;
+                let tag = StartTag::decode(e)?;
                 self.checker.start(&tag)?;
                 self.start_element(&tag, line, column)?;
             }
             Event::Empty(e) => {
                 check_memory(self.options, &mut self.memory_used, e.len())?;
-                let tag = StartTag::decode(e, self.utf8)?;
+                let tag = StartTag::decode(e)?;
                 self.checker.start(&tag)?;
                 self.start_element(&tag, line, column)?;
                 // An empty-element tag opens and immediately closes.
@@ -281,42 +282,27 @@ impl DomBuilder<'_, '_> {
                 self.builder.end_element();
             }
             Event::End(e) => {
-                self.checker.end(self.utf8.str(e.name().into_inner())?)?;
+                self.checker.end(e.name().into_inner())?;
                 self.ns_stack.pop_scope();
                 self.builder.end_element();
             }
-            Event::Text(e) => {
-                // Check the raw (pre-expansion) text: literal characters must
-                // satisfy the Char production, and each character reference
-                // must name a legal XML 1.0 character.
-                let raw = self.utf8.str(e.as_ref())?;
-                let raw = self.checker.text(raw)?;
-                self.expander.declare_from(&mut self.checker);
-                match self.expander.expand_text(raw)? {
-                    TextExpansion::Text(text) => self.text(&text)?,
-                    TextExpansion::Segments(segments) => {
-                        for segment in segments {
-                            match segment {
-                                Segment::Text(text) => self.text(&text)?,
-                                Segment::Markup(name) => self.fragment(&name, line, column)?,
-                            }
-                        }
-                    }
-                }
-            }
+            Event::Text(e) => self.raw_text(e, line, column)?,
+            // The readers join references into the text around them (see
+            // `parser::text`); a reference on its own is the text it reads.
+            Event::GeneralRef(r) => self.raw_text(&format!("&{};", &**r), line, column)?,
             Event::CData(e) => {
-                let text = self.utf8.str(e.as_ref())?;
+                let text: &str = e;
                 self.checker.cdata(text)?;
                 check_memory(self.options, &mut self.memory_used, text.len())?;
                 self.builder.cdata(text);
             }
             Event::Comment(e) => {
-                let text = self.utf8.str(e.as_ref())?;
+                let text: &str = e;
                 self.checker.comment(text)?;
                 self.builder.comment(text);
             }
             Event::PI(e) => {
-                let content = self.utf8.str(e.as_ref())?;
+                let content: &str = e;
                 self.checker.pi(content)?;
                 // Parse PI: target followed by content
                 let parts: Vec<&str> = content.splitn(2, char::is_whitespace).collect();
@@ -326,6 +312,27 @@ impl DomBuilder<'_, '_> {
             }
             Event::Decl(_) | Event::DocType(_) | Event::Eof => {
                 return Err(not_in_content(event).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Handles a run of text as written, references unexpanded.
+    fn raw_text(&mut self, raw: &str, line: usize, column: usize) -> Result<()> {
+        // Check the raw (pre-expansion) text: literal characters must
+        // satisfy the Char production, and each character reference
+        // must name a legal XML 1.0 character.
+        let raw = self.checker.text(raw)?;
+        self.expander.declare_from(&mut self.checker);
+        match self.expander.expand_text(raw)? {
+            TextExpansion::Text(text) => self.text(&text)?,
+            TextExpansion::Segments(segments) => {
+                for segment in segments {
+                    match segment {
+                        Segment::Text(text) => self.text(&text)?,
+                        Segment::Markup(name) => self.fragment(&name, line, column)?,
+                    }
+                }
             }
         }
         Ok(())
@@ -346,7 +353,7 @@ impl DomBuilder<'_, '_> {
         let depth = self.checker.depth();
         let mut reader = expand::fragment_reader(&replacement);
         loop {
-            match reader.read_event() {
+            match crate::parser::text::read_event(&mut reader) {
                 Ok(Event::Eof) => break,
                 Ok(ref e) => self.event(e, line, column)?,
                 Err(e) => return Err(expand::fragment_error(name, e).into()),
@@ -456,30 +463,31 @@ fn check_memory(options: &ParserOptions, used: &mut usize, additional: usize) ->
 /// (namespace, location) pairs. This avoids allocating a full DOM tree and is
 /// suitable for large XML files where only the schema locations are needed.
 pub fn parse_schema_locations_from_reader<R: BufRead>(reader: R) -> Result<Vec<(String, String)>> {
-    let mut xml_reader = Reader::from_reader(reader);
-    xml_reader.config_mut().trim_text(false);
+    // Decoded to UTF-8 leniently: only the root start tag is read, and bytes
+    // before it that are not UTF-8 are no reason to fail.
+    let mut xml_reader = Reader::from_reader(encoding::Utf8Reader::new(reader));
+    text::configure(&mut xml_reader);
 
     let mut buf = Vec::with_capacity(8 * 1024);
 
     loop {
-        match xml_reader.read_event_into(&mut buf) {
+        match text::read_event_into(&mut xml_reader, &mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 // The attribute is `schemaLocation` in the XSI namespace,
                 // under whatever prefix the root element binds to it.
                 let attrs: Vec<_> = e.attributes().flatten().collect();
                 let xsi_prefixes: Vec<&str> = attrs
                     .iter()
-                    .filter(|a| a.value.as_ref() == XSI_NS.as_bytes())
-                    .filter_map(|a| std::str::from_utf8(a.key.as_ref()).ok())
-                    .filter_map(|k| k.strip_prefix("xmlns:"))
+                    .filter(|a| a.value == XSI_NS)
+                    .filter_map(|a| a.key.into_inner().strip_prefix("xmlns:"))
                     .collect();
                 for attr in &attrs {
-                    let key = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
+                    let key = attr.key.into_inner();
                     let is_xsi = key
                         .strip_suffix(":schemaLocation")
                         .is_some_and(|p| xsi_prefixes.contains(&p));
                     if is_xsi {
-                        let value = attr.unescape_value().map_err(|e| {
+                        let value = text::unescape(&attr.value).map_err(|e| {
                             crate::parser::error::ParseError::AttributeDecodeError {
                                 message: e.to_string(),
                             }

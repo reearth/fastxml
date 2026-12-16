@@ -148,17 +148,19 @@ impl SchemaHints {
         use quick_xml::Reader;
         use quick_xml::events::Event;
 
-        let mut reader = Reader::from_reader(xml);
+        // Decoded to UTF-8 leniently: only the root start tag is read.
+        let mut reader = Reader::from_reader(crate::parser::encoding::Utf8Reader::new(xml));
+        crate::parser::text::configure(&mut reader);
         let mut buf = Vec::new();
         loop {
-            match reader.read_event_into(&mut buf)? {
+            match crate::parser::text::read_event_into(&mut reader, &mut buf)? {
                 Event::Start(e) | Event::Empty(e) => {
                     let mut decls: HashMap<String, String> = HashMap::new();
                     let mut attrs: Vec<(String, String)> = Vec::new();
                     for attr in e.attributes() {
                         let attr = attr?;
-                        let key = std::str::from_utf8(attr.key.as_ref())?.to_string();
-                        let value = attr.unescape_value()?.into_owned();
+                        let key = attr.key.into_inner().to_string();
+                        let value = crate::parser::text::unescape(&attr.value)?.into_owned();
                         if let Some(prefix) = key.strip_prefix("xmlns:") {
                             decls.insert(prefix.to_string(), value);
                         } else {

@@ -73,3 +73,21 @@ impl std::fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+impl ParseError {
+    /// The error for a tokenizer error at `position`.
+    ///
+    /// quick-xml checks that the input is UTF-8 as it reads; invalid UTF-8
+    /// is reported as [`Error::Utf8`](crate::error::Error::Utf8), as when
+    /// fastxml checked the bytes of each event itself.
+    pub(crate) fn from_reader(err: quick_xml::Error, position: u64) -> crate::error::Error {
+        match err {
+            quick_xml::Error::Encoding(quick_xml::encoding::EncodingError::Utf8(e)) => e.into(),
+            err => ParseError::AtPosition {
+                position,
+                message: err.to_string(),
+            }
+            .into(),
+        }
+    }
+}

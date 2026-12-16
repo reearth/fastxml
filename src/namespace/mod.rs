@@ -179,20 +179,16 @@ pub fn extract_root_namespaces(xml: &str) -> Result<HashMap<String, String>, cra
     use quick_xml::events::Event;
 
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
 
     let mut buf = Vec::new();
     loop {
-        match reader.read_event_into(&mut buf) {
+        match crate::parser::text::read_event_into(&mut reader, &mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 let mut namespaces = HashMap::new();
                 for attr in e.attributes().filter_map(|a| a.ok()) {
-                    let key = std::str::from_utf8(attr.key.as_ref()).map_err(|e| {
-                        crate::error::Error::Parse(crate::parser::error::ParseError::Generic {
-                            message: e.to_string(),
-                        })
-                    })?;
-                    let value = attr.unescape_value().map_err(|e| {
+                    let key = attr.key.into_inner();
+                    let value = crate::parser::text::unescape(&attr.value).map_err(|e| {
                         crate::error::Error::Parse(crate::parser::error::ParseError::Generic {
                             message: e.to_string(),
                         })
