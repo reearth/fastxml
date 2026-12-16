@@ -438,8 +438,8 @@ impl CompiledSchema {
 
     /// Resolves a prefixed type reference to a NsName using prefix_namespaces.
     ///
-    /// "bldg:WallSurfaceType" → NsName("http://...building...", "WallSurfaceType")
-    /// "WallSurfaceType" (no prefix) → NsName(target_namespace, "WallSurfaceType")
+    /// `"bldg:WallSurfaceType"` → `NsName("http://...building...", "WallSurfaceType")`
+    /// `"WallSurfaceType"` (no prefix) → `NsName(target_namespace, "WallSurfaceType")`
     pub fn resolve_type_ref_to_ns(&self, type_ref: &str) -> Option<NsName> {
         if let Some((prefix, local)) = type_ref.split_once(':') {
             let ns_uri = self.prefix_namespaces.get(prefix)?;
