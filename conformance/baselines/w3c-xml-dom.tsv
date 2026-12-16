@@ -1,4 +1,4 @@
-#counts	total=2585	pass=1716	fail=122	unsupported=747	blocked=0	panic=0
+#counts	total=2585	pass=1718	fail=120	unsupported=747	blocked=0	panic=0
 error	ibm-invalid-P68-ibm68i01.xml	unsupported	optional-error-test
 error	ibm-invalid-P68-ibm68i02.xml	unsupported	optional-error-test
 error	ibm-invalid-P68-ibm68i03.xml	unsupported	optional-error-test
@@ -238,8 +238,8 @@ not-wf	ibm-1-1-not-wf-P77-ibm77n18.xml	unsupported	xml-1.1
 not-wf	ibm-1-1-not-wf-P77-ibm77n19.xml	unsupported	xml-1.1
 not-wf	ibm-1-1-not-wf-P77-ibm77n20.xml	unsupported	xml-1.1
 not-wf	ibm-1-1-not-wf-P77-ibm77n21.xml	unsupported	xml-1.1
-not-wf	ibm-not-wf-P02-ibm02n30.xml	fail	utf8 error: invalid utf-8 sequence of 1 bytes from index 29
-not-wf	ibm-not-wf-P02-ibm02n31.xml	fail	utf8 error: invalid utf-8 sequence of 1 bytes from index 29
+not-wf	ibm-not-wf-P02-ibm02n30.xml	fail	utf8 error: invalid utf-8 sequence of 1 bytes from index 33
+not-wf	ibm-not-wf-P02-ibm02n31.xml	fail	utf8 error: invalid utf-8 sequence of 1 bytes from index 33
 not-wf	ibm-not-wf-P09-ibm09n01.xml	fail	parser accepted not-well-formed input
 not-wf	ibm-not-wf-P28-ibm28n05.xml	fail	parser accepted not-well-formed input
 not-wf	ibm-not-wf-P29-ibm29n03.xml	fail	parser accepted not-well-formed input
@@ -801,7 +801,6 @@ valid	not-sa03	fail	parse error: attribute value decode error: unknown entity re
 valid	o-p08pass1	unsupported	namespace-processing-off not supported
 valid	pr-xml-little	unsupported	utf-16 BOM
 valid	pr-xml-utf-16	unsupported	utf-16 BOM
-valid	pr-xml-utf-8	fail	parse error: parse error at position 5705: syntax error: unknown or missed symbol in markup
 valid	rmt-006	unsupported	xml-1.1
 valid	rmt-007	unsupported	xml-1.1
 valid	rmt-010	unsupported	xml-1.1
@@ -855,7 +854,6 @@ valid	valid-sa-012	unsupported	namespace-processing-off not supported
 valid	valid-sa-049	unsupported	utf-16 BOM
 valid	valid-sa-050	unsupported	utf-16 BOM
 valid	valid-sa-051	unsupported	utf-16 BOM
-valid	valid-sa-087	fail	parse error: parse error at position 101: syntax error: DOCTYPE not closed: `>` not found before end of input
 valid	weekly-little	unsupported	utf-16 BOM
 valid	weekly-utf-16	unsupported	utf-16 BOM
 valid	x-ibm-1-0.5-valid-P04-ibm04av01.xml	unsupported	5th-edition

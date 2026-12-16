@@ -92,7 +92,7 @@ pub(super) fn split_start_event<'a>(
     Vec<(&'a str, std::borrow::Cow<'a, str>)>,
     Vec<crate::namespace::Namespace>,
 )> {
-    let full_name = std::str::from_utf8(e.name().into_inner())?;
+    let full_name = e.name().into_inner();
     let (prefix, name) = crate::namespace::split_qname(full_name);
 
     let mut namespace_decls = Vec::new();
@@ -104,14 +104,12 @@ pub(super) fn split_start_event<'a>(
 
     for attr_result in e.attributes() {
         let attr = attr_result?;
-        let key = std::str::from_utf8(attr.key.into_inner())?;
+        let key = attr.key.into_inner();
         let value = match attr.value {
-            std::borrow::Cow::Borrowed(raw) => expander.expand_attr(std::str::from_utf8(raw)?)?,
-            std::borrow::Cow::Owned(raw) => std::borrow::Cow::Owned(
-                expander
-                    .expand_attr(std::str::from_utf8(&raw)?)?
-                    .into_owned(),
-            ),
+            std::borrow::Cow::Borrowed(raw) => expander.expand_attr(raw)?,
+            std::borrow::Cow::Owned(raw) => {
+                std::borrow::Cow::Owned(expander.expand_attr(&raw)?.into_owned())
+            }
         };
 
         if key == "xmlns" {

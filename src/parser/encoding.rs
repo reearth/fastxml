@@ -6,42 +6,116 @@
 
 use std::borrow::Cow;
 
-use encoding_rs::Encoding;
+use std::io::{self, BufRead, Read};
+
+use encoding_rs::{Decoder, Encoding};
 
 /// Transcodes `input` to UTF-8 when it is recognizably in another encoding;
 /// returns the input unchanged otherwise.
 pub(crate) fn to_utf8(input: &[u8]) -> Cow<'_, [u8]> {
+    match detect(input) {
+        Some(encoding) => transcode(encoding, input),
+        None => Cow::Borrowed(input),
+    }
+}
+
+/// The encoding other than UTF-8 that the start of `input` is recognizably
+/// in: by its BOM, by the `<` of a BOM-less UTF-16 prolog, or by the XML
+/// declaration's `encoding`. `None` for UTF-8 and for anything else.
+fn detect(input: &[u8]) -> Option<&'static Encoding> {
     // BOM-based detection (UTF-8 BOM is handled by quick-xml itself).
     if let Some((encoding, _)) = Encoding::for_bom(input) {
-        if encoding != encoding_rs::UTF_8 {
-            return transcode(encoding, input);
-        }
-        return Cow::Borrowed(input);
+        return (encoding != encoding_rs::UTF_8).then_some(encoding);
     }
 
     // BOM-less UTF-16 detection via the mandatory '<' of the prolog.
     if input.len() >= 2 {
         if input[0] == 0x3C && input[1] == 0x00 {
-            return transcode(encoding_rs::UTF_16LE, input);
+            return Some(encoding_rs::UTF_16LE);
         }
         if input[0] == 0x00 && input[1] == 0x3C {
-            return transcode(encoding_rs::UTF_16BE, input);
+            return Some(encoding_rs::UTF_16BE);
         }
     }
 
     // ASCII-compatible prolog: honor the declared encoding.
-    if let Some(label) = declared_encoding(input) {
-        let lower = label.to_ascii_lowercase();
-        if lower != "utf-8" && lower != "us-ascii" && lower != "ascii" {
-            if let Some(encoding) = Encoding::for_label(label.as_bytes()) {
-                if encoding != encoding_rs::UTF_8 {
-                    return transcode(encoding, input);
-                }
-            }
+    let label = declared_encoding(input)?;
+    let lower = label.to_ascii_lowercase();
+    if lower == "utf-8" || lower == "us-ascii" || lower == "ascii" {
+        return None;
+    }
+    Encoding::for_label(label.as_bytes()).filter(|&encoding| encoding != encoding_rs::UTF_8)
+}
+
+/// Reads `inner` as UTF-8: decoded from the encoding [`to_utf8`] would
+/// detect at its start, with malformed sequences replaced by U+FFFD.
+///
+/// For the scans that read only the prolog and the root start tag of a
+/// stream: quick-xml rejects bytes that are not UTF-8, which those scans
+/// used to read past. The encoding is detected from the first chunk `inner`
+/// fills; UTF-8 input, BOM included, passes through unchanged.
+pub(crate) struct Utf8Reader<R> {
+    inner: R,
+    decoder: Option<Decoder>,
+    /// Decoded bytes; `decoded[pos..]` are not consumed yet.
+    decoded: Vec<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl<R: BufRead> Utf8Reader<R> {
+    /// Wraps `inner`.
+    pub(crate) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            decoder: None,
+            decoded: Vec::new(),
+            pos: 0,
+            done: false,
         }
     }
+}
 
-    Cow::Borrowed(input)
+impl<R: BufRead> BufRead for Utf8Reader<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        /// Input decoded per call, so a large in-memory input is not
+        /// decoded as a whole when only its start is read.
+        const CHUNK: usize = 8 * 1024;
+        while self.pos == self.decoded.len() && !self.done {
+            let input = self.inner.fill_buf()?;
+            let last = input.is_empty();
+            let input = &input[..input.len().min(CHUNK)];
+            let decoder = self.decoder.get_or_insert_with(|| match detect(input) {
+                Some(encoding) => encoding.new_decoder(),
+                None => encoding_rs::UTF_8.new_decoder_without_bom_handling(),
+            });
+            let capacity = decoder
+                .max_utf8_buffer_length(input.len())
+                .unwrap_or(input.len() * 3 + 16);
+            self.decoded.clear();
+            self.decoded.resize(capacity, 0);
+            let (_, read, written, _) = decoder.decode_to_utf8(input, &mut self.decoded, last);
+            self.decoded.truncate(written);
+            self.pos = 0;
+            self.inner.consume(read);
+            self.done = last;
+        }
+        Ok(&self.decoded[self.pos..])
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.pos = (self.pos + amt).min(self.decoded.len());
+    }
+}
+
+impl<R: BufRead> Read for Utf8Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
 }
 
 /// Extracts the `encoding` pseudo-attribute from an ASCII-compatible XML
@@ -109,6 +183,48 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&out).unwrap(),
             "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><root>\u{e9}</root>"
+        );
+    }
+
+    fn read_utf8(input: &[u8], capacity: usize) -> String {
+        let mut out = String::new();
+        Utf8Reader::new(io::BufReader::with_capacity(capacity, input))
+            .read_to_string(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn utf8_reader_passes_utf8_through() {
+        let xml = "\u{feff}<?xml version=\"1.0\"?><root a=\"\u{3042}\"/>";
+        for capacity in [1, 2, 7, 64] {
+            assert_eq!(
+                read_utf8(xml.as_bytes(), capacity),
+                xml,
+                "capacity {capacity}"
+            );
+        }
+    }
+
+    #[test]
+    fn utf8_reader_decodes_the_detected_encoding() {
+        let xml = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><root>\xe9</root>";
+        assert_eq!(
+            read_utf8(xml, 64),
+            "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><root>\u{e9}</root>"
+        );
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "<root/>".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(read_utf8(&utf16, 64), "<root/>");
+    }
+
+    #[test]
+    fn utf8_reader_replaces_malformed_bytes() {
+        assert_eq!(
+            read_utf8(b"<!-- \xff --><root/>", 4),
+            "<!-- \u{fffd} --><root/>"
         );
     }
 }

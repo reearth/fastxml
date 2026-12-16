@@ -10,7 +10,7 @@ publish = false
 fastxml = { path = ".." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-quick-xml = "0.37"
+quick-xml = "0.42"
 ureq = "2"
 flate2 = "1"
 tar = "0.4"

@@ -245,14 +245,14 @@ pub fn parse_xsd_ast(content: &[u8]) -> Result<XsdSchema> {
         PositionTrackingReader::new(crate::parser::eol::EolNormalizer::new(content));
     // End-of-line normalization, as for instance documents (XML 1.0 §2.11).
     let mut reader = Reader::from_reader(tracking_reader);
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
     reader.config_mut().expand_empty_elements = true;
 
     let mut xsd_parser = XsdParser::new();
     let mut buf = Vec::with_capacity(8 * 1024);
 
     loop {
-        let event_result = reader.read_event_into(&mut buf);
+        let event_result = crate::parser::text::read_event_into(&mut reader, &mut buf);
         let line = reader.get_ref().line();
         let column = reader.get_ref().column();
 
@@ -275,12 +275,11 @@ pub fn parse_xsd_ast(content: &[u8]) -> Result<XsdSchema> {
             }
             Ok(Event::End(ref e)) => {
                 let qname = e.name();
-                let full_name = std::str::from_utf8(qname.as_ref())?;
-                let (prefix, name) = crate::namespace::split_qname(full_name);
+                let (prefix, name) = crate::namespace::split_qname(qname.into_inner());
                 xsd_parser.handle(&RawEvent::EndElement { name, prefix })?;
             }
             Ok(Event::Text(ref e)) => {
-                let text = e.unescape().map_err(|e| {
+                let text = crate::parser::text::unescape(e).map_err(|e| {
                     crate::parser::error::ParseError::TextDecodeError {
                         message: e.to_string(),
                     }
@@ -294,6 +293,14 @@ pub fn parse_xsd_ast(content: &[u8]) -> Result<XsdSchema> {
                 break;
             }
             Ok(_) => {}
+            // quick-xml checks UTF-8 as it reads; bytes that are not UTF-8
+            // fail as when the text was decoded here.
+            Err(e @ quick_xml::Error::Encoding(_)) => {
+                return Err(crate::parser::error::ParseError::TextDecodeError {
+                    message: e.to_string(),
+                }
+                .into());
+            }
             Err(e) => {
                 return Err(crate::schema::xsd::error::XsdParseError::ParseError {
                     position: reader.buffer_position() as usize,

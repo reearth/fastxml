@@ -235,7 +235,7 @@ fn parse_catalog_content(
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 let local_name_bytes = e.local_name();
-                let local_name = std::str::from_utf8(local_name_bytes.as_ref()).unwrap_or("");
+                let local_name = local_name_bytes.into_inner();
 
                 match local_name {
                     "TESTSUITE" => {
@@ -290,7 +290,7 @@ fn parse_catalog_content(
             }
             Ok(Event::End(e)) => {
                 let local_name_bytes = e.local_name();
-                let local_name = std::str::from_utf8(local_name_bytes.as_ref()).unwrap_or("");
+                let local_name = local_name_bytes.into_inner();
 
                 if local_name == "TESTCASES" {
                     if let Some(suite) = current_suite.take()
@@ -336,11 +336,9 @@ fn parse_attributes(e: &BytesStart) -> Result<HashMap<String, String>, XmlConfEr
     let mut attrs = HashMap::new();
     for attr in e.attributes() {
         let attr = attr.map_err(|e| XmlConfError::Parse(e.to_string()))?;
-        let key = std::str::from_utf8(attr.key.as_ref())
-            .map_err(|e| XmlConfError::Parse(e.to_string()))?
-            .to_string();
-        let value = attr
-            .unescape_value()
+        let key = attr.key.into_inner().to_string();
+        // Unescaped only: `Attribute::unescape_value` also normalizes whitespace.
+        let value = quick_xml::escape::unescape(&attr.value)
             .map_err(|e| XmlConfError::Parse(e.to_string()))?
             .to_string();
         attrs.insert(key, value);

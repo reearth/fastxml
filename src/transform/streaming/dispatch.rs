@@ -98,7 +98,7 @@ pub(crate) fn dispatch<R: BufRead>(
     handlers: &mut [DispatchHandler<'_>],
     namespaces: &HashMap<String, String>,
 ) -> TransformResult<usize> {
-    reader.config_mut().trim_text(false);
+    crate::parser::text::configure(&mut reader);
 
     let mut tracker = PathTracker::for_xpaths(namespaces, handlers.iter().map(|h| h.xpath));
     let mut progress: Vec<HandlerProgress> = handlers
@@ -111,7 +111,7 @@ pub(crate) fn dispatch<R: BufRead>(
     while !progress.iter().all(|p| p.stopped) {
         let before_pos = reader.buffer_position() as usize;
 
-        match reader.read_event_into(&mut buf) {
+        match crate::parser::text::read_event_into(&mut reader, &mut buf) {
             Ok(Event::Start(e)) => {
                 tracker.push_element(extract_element_info(&e, before_pos)?);
                 calls += start_tag(&e, false, handlers, &mut progress, &tracker, namespaces)?;
@@ -150,8 +150,7 @@ pub(crate) fn dispatch<R: BufRead>(
 
             Ok(Event::Text(e)) => {
                 if progress.iter().any(|p| p.builder.is_some()) {
-                    let text = e
-                        .unescape()
+                    let text = crate::parser::text::unescape(&e)
                         .map_err(|err| TransformError::XmlParse(err.to_string()))?;
                     for builder in progress.iter_mut().filter_map(|p| p.builder.as_mut()) {
                         builder.text(&text);
@@ -161,7 +160,7 @@ pub(crate) fn dispatch<R: BufRead>(
 
             Ok(Event::CData(e)) => {
                 if progress.iter().any(|p| p.builder.is_some()) {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     for builder in progress.iter_mut().filter_map(|p| p.builder.as_mut()) {
                         builder.cdata(text);
                     }
@@ -170,7 +169,7 @@ pub(crate) fn dispatch<R: BufRead>(
 
             Ok(Event::Comment(e)) => {
                 if progress.iter().any(|p| p.builder.is_some()) {
-                    let text = std::str::from_utf8(&e).map_err(TransformError::Utf8)?;
+                    let text = &*e;
                     for builder in progress.iter_mut().filter_map(|p| p.builder.as_mut()) {
                         builder.comment(text);
                     }
@@ -281,20 +280,17 @@ fn start_tag(
 /// The read-only view of the element whose start tag is `e`, the current
 /// element of `tracker`.
 fn element_match_of(e: &BytesStart<'_>, tracker: &PathTracker) -> TransformResult<ElementMatch> {
-    let qname = std::str::from_utf8(e.name().as_ref())
-        .map_err(TransformError::Utf8)?
-        .to_string();
+    let qname = e.name().into_inner().to_string();
     let namespace_uri = tracker
         .current()
         .and_then(|info| info.namespace_uri.clone());
     let mut attributes = Vec::new();
     for attr in e.attributes().filter_map(|a| a.ok()) {
-        let key = std::str::from_utf8(attr.key.as_ref()).map_err(TransformError::Utf8)?;
+        let key = attr.key.into_inner();
         if key == "xmlns" || key.starts_with("xmlns:") {
             continue;
         }
-        let value = attr
-            .unescape_value()
+        let value = crate::parser::text::unescape(&attr.value)
             .map_err(|err| TransformError::XmlParse(err.to_string()))?;
         // An unprefixed attribute is in no namespace.
         let ns = key

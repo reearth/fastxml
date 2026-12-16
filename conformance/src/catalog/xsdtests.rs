@@ -174,7 +174,7 @@ fn parse_suite_xml(content: &str) -> Result<Vec<String>, XsdTestError> {
         match reader.read_event() {
             Ok(Event::Empty(e)) | Ok(Event::Start(e)) => {
                 let local_name_bytes = e.local_name();
-                let local_name = std::str::from_utf8(local_name_bytes.as_ref()).unwrap_or("");
+                let local_name = local_name_bytes.into_inner();
 
                 if local_name == "testSetRef" {
                     let attrs = parse_attributes(&e)?;
@@ -217,7 +217,9 @@ fn parse_test_set(path: &Path) -> Result<TestSet, XsdTestError> {
     let content = fs::read_to_string(path).map_err(XsdTestError::Io)?;
 
     let mut reader = Reader::from_str(&content);
-    reader.config_mut().trim_text(true);
+    // Untrimmed: quick-xml trims each piece of text around a reference, so
+    // documentation text is collected as written and trimmed per run.
+    reader.config_mut().trim_text(false);
 
     #[derive(PartialEq)]
     enum TestCtx {
@@ -237,13 +239,18 @@ fn parse_test_set(path: &Path) -> Result<TestSet, XsdTestError> {
     // describe the whole testGroup, not a schemaTest/instanceTest).
     let mut in_group_documentation = false;
     let mut group_documentation = String::new();
+    // The current run of documentation text, references unexpanded.
+    let mut documentation_run = String::new();
 
     loop {
         let event = reader.read_event();
+        if in_group_documentation && !matches!(event, Ok(Event::Text(_) | Event::GeneralRef(_))) {
+            flush_documentation(&mut documentation_run, &mut group_documentation);
+        }
         match event {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
                 let local_name_bytes = e.local_name();
-                let local_name = std::str::from_utf8(local_name_bytes.as_ref()).unwrap_or("");
+                let local_name = local_name_bytes.into_inner();
 
                 match local_name {
                     "testSet" => {
@@ -330,16 +337,20 @@ fn parse_test_set(path: &Path) -> Result<TestSet, XsdTestError> {
                 }
             }
             Ok(Event::Text(ref t)) => {
-                if in_group_documentation && let Ok(text) = t.unescape() {
-                    if !group_documentation.is_empty() {
-                        group_documentation.push(' ');
-                    }
-                    group_documentation.push_str(text.trim());
+                if in_group_documentation {
+                    documentation_run.push_str(t);
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) => {
+                if in_group_documentation {
+                    documentation_run.push('&');
+                    documentation_run.push_str(r);
+                    documentation_run.push(';');
                 }
             }
             Ok(Event::End(e)) => {
                 let local_name_bytes = e.local_name();
-                let local_name = std::str::from_utf8(local_name_bytes.as_ref()).unwrap_or("");
+                let local_name = local_name_bytes.into_inner();
 
                 match local_name {
                     "documentation" => {
@@ -433,16 +444,32 @@ fn select_expected(expected: &[(Option<String>, String)]) -> Option<&str> {
     None
 }
 
+/// Appends a run of documentation text to `out`: unescaped, trimmed, and
+/// separated from the previous run by a space.
+fn flush_documentation(run: &mut String, out: &mut String) {
+    if run.is_empty() {
+        return;
+    }
+    if let Ok(text) = quick_xml::escape::unescape(run) {
+        let text = text.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+        if !text.is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(text.trim());
+        }
+    }
+    run.clear();
+}
+
 /// Parse attributes from an element.
 fn parse_attributes(e: &BytesStart) -> Result<HashMap<String, String>, XsdTestError> {
     let mut attrs = HashMap::new();
     for attr in e.attributes() {
         let attr = attr.map_err(|e| XsdTestError::Parse(e.to_string()))?;
-        let key = std::str::from_utf8(attr.key.as_ref())
-            .map_err(|e| XsdTestError::Parse(e.to_string()))?
-            .to_string();
-        let value = attr
-            .unescape_value()
+        let key = attr.key.into_inner().to_string();
+        // Unescaped only: `Attribute::unescape_value` also normalizes whitespace.
+        let value = quick_xml::escape::unescape(&attr.value)
             .map_err(|e| XsdTestError::Parse(e.to_string()))?
             .to_string();
         attrs.insert(key, value);

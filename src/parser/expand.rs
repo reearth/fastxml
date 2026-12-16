@@ -276,8 +276,8 @@ impl EntityExpander {
 /// reported as a start and an end).
 pub(crate) fn fragment_reader(text: &str) -> quick_xml::Reader<&[u8]> {
     let mut reader = quick_xml::Reader::from_str(text);
+    super::text::configure(&mut reader);
     let config = reader.config_mut();
-    config.trim_text(false);
     config.expand_empty_elements = true;
     config.check_end_names = true;
     config.check_comments = true;
